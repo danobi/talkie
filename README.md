@@ -111,6 +111,19 @@ uv run talkie download all
 uv run talkie list
 ```
 
+## Post-training
+
+First, download the GSM8k dataset: 
+
+```bash
+# From repo root: 
+mkdir -p data/gsm8k 
+uv run hf download openai/gsm8k --repo-type dataset --local-dir data/gsm8k 
+```
+
+
+
+
 ## License
 
 Apache 2.0
