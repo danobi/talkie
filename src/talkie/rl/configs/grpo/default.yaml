@@ -1,0 +1,10 @@
+# GRPO hyperparameters
+group_size: 8 
+temperature: 1.0
+top_p: 1.0
+max_new_tokens: 256
+
+lr: 1.0e-6
+kl_beta: 0.0 # No KL penalty and no reference model 
+format_bonus: 0.1 # This will be for "Ans." format later
+adv_eps: 1.0e-4 

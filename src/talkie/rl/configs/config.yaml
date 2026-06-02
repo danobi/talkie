@@ -1,0 +1,8 @@
+defaults:
+  - model: talkie_base
+  - data: gsm8k
+  - grpo: default
+  - trainer: default
+  - _self_
+
+seed: 0

@@ -1,0 +1,4 @@
+name: talkie-1930-13b-base
+device: cuda
+checkpoint_path: null
+vocab_path: null
