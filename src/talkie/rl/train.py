@@ -49,14 +49,16 @@ def _load_policy(cfg: DictConfig) -> tuple:
 def _build_strategy(strategy: str):
     """Resolve the trainer `strategy` config value.
 
-    "fsdp" -> shard each transformer Block (FULL_SHARD). Anything else is passed
-    through to Trainer unchanged (e.g. "auto", "ddp").
+    "fsdp" -> shard each transformer Block (ZeRO-2 / SHARD_GRAD_OP). Anything
+    else is passed through to Trainer unchanged (e.g. "auto", "ddp").
     """
     if strategy == "fsdp":
         return FSDPStrategy(
             auto_wrap_policy={Block},
             activation_checkpointing_policy={Block},
-            sharding_strategy="FULL_SHARD",
+            # ZeRO-2: shard gradients + optimizer state but keep params
+            # replicated rather than re-gathering them on every forward.
+            sharding_strategy="SHARD_GRAD_OP",
             state_dict_type="full",
         )
     return strategy

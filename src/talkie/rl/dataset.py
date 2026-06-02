@@ -30,7 +30,7 @@ def extract_gold_answer(answer: str) -> str:
 
 # Fixed instruction template wrapped around every GSM8K problem. The trailing
 # ``Solution.`` is a dangling cue for the completion model to continue.
-_PROMPT_TEMPLATE = """A Question is posed here and answered in full. The full reasoning solution is set down under "Solution." and the answer is given at the very end after "Ans."
+_PROMPT_TEMPLATE = """A Question is posed here and answered in full. The full reasoning solution is set down under "Solution." and the answer is given at the very end after "Answer."
 
 Question. {question}
 

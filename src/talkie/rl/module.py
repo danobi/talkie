@@ -112,6 +112,7 @@ class GRPOModule(L.LightningModule):
         # 1. Sample G completions per prompt; @torch.no_grad already on rollout()
         self._sync()
         rollout_start = time.perf_counter()
+        print('Starting rollout')
         out = rollout(
             self.model,
             self.tokenizer,
