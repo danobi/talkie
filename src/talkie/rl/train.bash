@@ -6,6 +6,9 @@
 #SBATCH --mem=64G
 #SBATCH --output=./slurm_out/slurm-%A_%a.out
 
+# IMPORTANT TODO: 
+# Check whether the entire node needs to be requested with FSDP FULL_SHARD
+
 mkdir -p "../lightning_logs"
 
 source /data2/scratch/jxliu2/talkie/.venv/bin/activate
@@ -18,11 +21,9 @@ uv run python -m talkie.rl.train \
     seed=0 \
     output_dir="../lightning_logs" \
     model.name="${MODEL_NAME}" \
-    model.device=cuda \
     model.checkpoint_path=null \
     model.vocab_path=null \
     data.train_parquet=data/gsm8k/main/train-00000-of-00001.parquet \
-    data.num_few_shot=2 \
     data.prompt_batch_size=4 \
     data.shuffle=true \
     data.num_workers=2 \
@@ -43,4 +44,4 @@ uv run python -m talkie.rl.train \
     trainer.log_every_n_steps=1 \
     trainer.gradient_clip_val=1.0 \
     trainer.enable_checkpointing=false \
-    hydra.run.dir="$../hydra"
+    hydra.run.dir="../hydra"

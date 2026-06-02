@@ -80,19 +80,13 @@ def reward_components(
     ``answer_reward`` is 1.0 iff any emitted answer matches the gold, else 0.0.
     ``format_reward`` is ``format_bonus`` iff the completion is cleanly formatted
     (see :func:`has_answer_format`), else 0.0. These are reported separately;
-    :func:`compute_reward` folds them into the single scalar used for training.
+    :func:`compute_rewards` folds them into the single scalar used for training.
     """
     gold_norm = _normalize_number(gold)
     correct = gold_norm is not None and gold_norm in extract_answers(completion)
     answer_reward = 1.0 if correct else 0.0
     format_reward = format_bonus if has_answer_format(completion) else 0.0
     return answer_reward, format_reward
-
-
-def compute_reward(completion: str, gold: str, format_bonus: float = 0.0) -> float:
-    """Scalar training reward: 1.0 if any answer is correct, else the format bonus."""
-    answer_reward, format_reward = reward_components(completion, gold, format_bonus)
-    return answer_reward if answer_reward > 0.0 else format_reward
 
 
 @dataclass

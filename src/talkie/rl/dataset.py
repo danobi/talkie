@@ -29,7 +29,7 @@ def extract_gold_answer(answer: str) -> str:
 
 
 # Fixed instruction template wrapped around every GSM8K problem. The trailing
-# ``Working.`` is a dangling cue for the completion model to continue.
+# ``Solution.`` is a dangling cue for the completion model to continue.
 _PROMPT_TEMPLATE = """A Question is posed here and answered in full. The full reasoning solution is set down under "Solution." and the answer is given at the very end after "Ans."
 
 Question. {question}
@@ -38,7 +38,7 @@ Solution."""
 
 
 def build_prompt(question: str) -> str:
-    """Assemble a completion prompt ending in a dangling ``Working.``."""
+    """Assemble a completion prompt ending in a dangling ``Solution.``."""
     return _PROMPT_TEMPLATE.format(question=question.strip())
 
 
@@ -52,10 +52,7 @@ class GSM8KDataset(Dataset):
         table = pq.read_table(str(parquet_path), columns=["question", "answer"])
 
         self.questions = table.column("question").to_pylist()
-
         answers = table.column("answer").to_pylist()
-        
-        # self.golds here is str
         self.golds = [extract_gold_answer(a) for a in answers]
 
     def __len__(self) -> int:

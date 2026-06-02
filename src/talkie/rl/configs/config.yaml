@@ -1,13 +1,10 @@
 
 seed: 0
 
-# Where TensorBoard logs are written (save_dir for the Lightning logger).
-# Overridden by the Slurm script to point under the experiment directory.
 output_dir: ../lightning_logs
 
 model:
   name: talkie-1930-13b-base
-  device: cuda
   checkpoint_path: null
   vocab_path: null
 
