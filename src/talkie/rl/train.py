@@ -69,7 +69,8 @@ def main(cfg: DictConfig) -> None:
 
     model, tokenizer, stop_ids = _load_policy(cfg)
 
-    dataset = GSM8KDataset(cfg.data.train_parquet, num_few_shot=cfg.data.num_few_shot)
+    dataset = GSM8KDataset(cfg.data.train_parquet)
+    
     dataloader = DataLoader(
         dataset,
         batch_size=cfg.data.prompt_batch_size,

@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import re
 
-_ANSWER_MARKER = "####"
+# Marker the model is prompted to emit before its final answer
+_ANSWER_MARKER = "Ans."
 # A signed number, optionally with thousands commas and a decimal part.
 _NUMBER_RE = re.compile(r"-?\d[\d,]*(?:\.\d+)?")
 
@@ -27,27 +28,43 @@ def _normalize_number(s: str) -> str | None:
     return str(int(f)) if f == int(f) else str(f)
 
 
-def extract_answer(text: str) -> str | None:
-    """Extract the model's final numeric answer from a completion.
+def extract_answers(text: str) -> list[str]:
+    """Extract every numeric answer the completion emits, in order.
 
-    Prefers the number after the last ``####`` marker; falls back to the last
-    number anywhere in the text. Returns a normalized string, or None.
+    A completion model often keeps going and produces several ``Ans. <n>``
+    markers (one per invented follow-up problem). We return the normalized
+    number following each marker. If there is no marker at all, fall back to the
+    last number anywhere in the text. Markers with no parsable number are
+    skipped.
     """
     if _ANSWER_MARKER in text:
-        tail = text.rsplit(_ANSWER_MARKER, 1)[1]
-        match = _NUMBER_RE.search(tail)
-        if match is not None:
-            return _normalize_number(match.group())
+        answers: list[str] = []
+        # ``split`` drops the text before the first marker; each remaining
+        # segment runs from one marker up to the next.
+        for segment in text.split(_ANSWER_MARKER)[1:]:
+            match = _NUMBER_RE.search(segment)
+            if match is not None:
+                num = _normalize_number(match.group())
+                if num is not None:
+                    answers.append(num)
+        return answers
 
     matches = _NUMBER_RE.findall(text)
     if matches:
-        return _normalize_number(matches[-1])
-    return None
+        num = _normalize_number(matches[-1])
+        if num is not None:
+            return [num]
+    return []
 
 
 def has_answer_format(text: str) -> bool:
-    """True if the completion emits a parsable ``#### <n>``."""
-    if _ANSWER_MARKER not in text:
+    """True if there is exactly one ``Ans.`` followed by a parsable number.
+
+    Requiring a single marker penalizes the model for rambling on into further
+    invented problems (which add more markers), while allowing any trailing text
+    (e.g. units like "11 marbles.") after the number itself.
+    """
+    if text.count(_ANSWER_MARKER) != 1:
         return False
     tail = text.rsplit(_ANSWER_MARKER, 1)[1]
     match = _NUMBER_RE.search(tail)
@@ -55,10 +72,9 @@ def has_answer_format(text: str) -> bool:
 
 
 def compute_reward(completion: str, gold: str, format_bonus: float = 0.0) -> float:
-    """Reward one completion: 1.0 if correct, else 0.0, plus optional format bonus."""
-    pred = extract_answer(completion)
+    """Reward one completion: 1.0 if any answer is correct, plus optional format bonus."""
     gold_norm = _normalize_number(gold)
-    if pred is not None and gold_norm is not None and pred == gold_norm:
+    if gold_norm is not None and gold_norm in extract_answers(completion):
         return 1.0
     return format_bonus if has_answer_format(completion) else 0.0
 

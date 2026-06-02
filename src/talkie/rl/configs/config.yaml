@@ -13,7 +13,6 @@ model:
 
 data:
   train_parquet: data/gsm8k/main/train-00000-of-00001.parquet
-  num_few_shot: 2
   prompt_batch_size: 4
   shuffle: true
   num_workers: 0
