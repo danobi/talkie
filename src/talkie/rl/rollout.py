@@ -93,13 +93,14 @@ def _generate_group(
 
     kv_cache = model.new_kv_cache(batch_size=G, max_seq_len=prompt_len + max_new_tokens)
     # Prefill on the full prompt, then decode one token at a time.
+    print(f"    [gen] prefill (G={G}, prompt_len={prompt_len})", flush=True)
     next_tokens = model.sample_batch(
         prompt_tensor, t=temperature, top_p=top_p_t, start_pos=0, kv_cache=kv_cache
     )
     record(next_tokens)
 
     pos = prompt_len
-    for _ in range(1, max_new_tokens):
+    for step in range(1, max_new_tokens):
         if all(finished):
             break
         next_tokens = model.sample_batch(
@@ -111,7 +112,12 @@ def _generate_group(
         )
         record(next_tokens)
         pos += 1
+        if step % 100 == 0:
+            print(f"    [gen] decoded {step}/{max_new_tokens} tokens, "
+                  f"{sum(finished)}/{G} finished", flush=True)
 
+    print(f"    [gen] done at {pos - prompt_len} tokens, "
+          f"{sum(finished)}/{G} finished", flush=True)
     return completions
 
 
@@ -135,7 +141,9 @@ def rollout(
     row_golds: list[str] = []
     group_ids: list[int] = []
 
+    n_prompts = len(prompts)
     for p_idx, (prompt, gold) in enumerate(zip(prompts, golds)):
+        print(f"  [rollout] prompt {p_idx + 1}/{n_prompts}", flush=True)
         prompt_ids = tokenizer.encode(prompt, allowed_special="all")
         completions = _generate_group(
             model, prompt_ids, group_size, temperature, top_p, max_new_tokens, stop_ids

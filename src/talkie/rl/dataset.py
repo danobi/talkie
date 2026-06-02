@@ -34,7 +34,7 @@ _PROMPT_TEMPLATE = """A Question is posed here and answered in full. The full re
 
 Question. {question}
 
-Solution."""
+Solution. The reasoning is as follows: """
 
 
 def build_prompt(question: str) -> str:
