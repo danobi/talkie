@@ -216,7 +216,7 @@ class TalkieModel(nn.Module):
         cos, sin = cos[None, :, None, :], sin[None, :, None, :]
         return cos, sin
 
-    def _trunk(
+    def _forward_trunk(
         self,
         input_ids: torch.Tensor,
         start_pos: int = 0,
@@ -253,7 +253,7 @@ class TalkieModel(nn.Module):
         kv_cache: dict[str, torch.Tensor] | None = None,
     ) -> torch.Tensor:
         """Run a forward pass and return ``[B, V]`` logits for the last position."""
-        x = self._trunk(input_ids, start_pos=start_pos, kv_cache=kv_cache)
+        x = self._forward_trunk(input_ids, start_pos=start_pos, kv_cache=kv_cache)
         return F.linear(x[:, -1, :], self.lm_head_gain(self.lm_head)).float()
 
     def logits_all(self, input_ids: torch.Tensor) -> torch.Tensor:
@@ -263,7 +263,7 @@ class TalkieModel(nn.Module):
         and runs without a KV cache (``start_pos=0``, full causal attention).
         Used at train time to recompute per-token log-probs under autograd.
         """
-        x = self._trunk(input_ids)
+        x = self._forward_trunk(input_ids)
         return F.linear(x, self.lm_head_gain(self.lm_head)).float()
 
     def new_kv_cache(self, batch_size: int, max_seq_len: int) -> dict[str, torch.Tensor]:
