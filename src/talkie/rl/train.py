@@ -14,6 +14,7 @@ from pathlib import Path
 import lightning as L
 import torch
 from hydra import main as hydra_main
+from hydra.utils import to_absolute_path
 from lightning.pytorch.loggers import TensorBoardLogger
 from lightning.pytorch.strategies import FSDPStrategy
 from omegaconf import DictConfig, OmegaConf
@@ -54,9 +55,8 @@ def _build_strategy(strategy: str):
     if strategy == "fsdp":
         return FSDPStrategy(
             auto_wrap_policy={Block},
+            activation_checkpointing_policy={Block},
             sharding_strategy="FULL_SHARD",
-            # Consolidate to a single full state dict when we save the final
-            # checkpoint (instead of a directory of per-rank shards).
             state_dict_type="full",
         )
     return strategy
@@ -69,7 +69,7 @@ def main(cfg: DictConfig) -> None:
 
     model, tokenizer, stop_ids = _load_policy(cfg)
 
-    dataset = GSM8KDataset(cfg.data.train_parquet)
+    dataset = GSM8KDataset(to_absolute_path(cfg.data.train_parquet))
     dataloader = DataLoader(
         dataset,
         batch_size=cfg.data.prompt_batch_size,

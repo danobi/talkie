@@ -157,5 +157,33 @@ class GRPOModule(L.LightningModule):
         self._sample_data = (batch, out, rewards, answer_rewards, format_rewards, advantages)
         return loss
 
+    def configure_gradient_clipping(
+        self, optimizer, gradient_clip_val=None, gradient_clip_algorithm=None
+    ):
+        """Clip gradients in an FSDP-aware way.
+
+        Lightning's default norm clipping raises under ``FSDPPrecision`` because
+        the global grad norm has to be reduced across shards. The FSDP root
+        module exposes ``clip_grad_norm_`` which does exactly that, so we route
+        through it instead.
+        """
+        if gradient_clip_val is None:
+            return
+        # self.trainer.model is the FSDP-wrapped root module; its clip_grad_norm_
+        # reduces the norm across all shards before scaling. Non-FSDP strategies
+        # don't expose this, so fall back to Lightning's default there.
+        clip_grad_norm_ = getattr(self.trainer.model, "clip_grad_norm_", None)
+        if clip_grad_norm_ is None:
+            super().configure_gradient_clipping(
+                optimizer, gradient_clip_val, gradient_clip_algorithm
+            )
+            return
+        if gradient_clip_algorithm not in (None, "norm"):
+            raise NotImplementedError(
+                f"FSDP only supports norm-based gradient clipping (got "
+                f"{gradient_clip_algorithm!r})."
+            )
+        clip_grad_norm_(gradient_clip_val)
+
     def configure_optimizers(self):
         return torch.optim.AdamW(self.model.parameters(), lr=self.lr)

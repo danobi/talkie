@@ -9,6 +9,8 @@
 # IMPORTANT TODO: 
 # Check whether the entire node needs to be requested with FSDP FULL_SHARD
 
+# To use these scripts, better to paste them into a day's experiment's dir under a ./scripts subdir 
+
 mkdir -p "../lightning_logs"
 
 source /data2/scratch/jxliu2/talkie/.venv/bin/activate
