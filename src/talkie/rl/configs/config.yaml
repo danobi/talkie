@@ -1,6 +1,10 @@
 
 seed: 0
 
+# Where TensorBoard logs are written (save_dir for the Lightning logger).
+# Overridden by the Slurm script to point under the experiment directory.
+output_dir: ../lightning_logs
+
 model:
   name: talkie-1930-13b-base
   device: cuda
@@ -25,9 +29,14 @@ grpo:
   adv_eps: 1.0e-4
 
 trainer:
+  # `strategy` is consumed in train.py: "fsdp" builds an FSDPStrategy that
+  # shards each transformer Block (FULL_SHARD); any other value is passed
+  # through to Trainer as-is. With FSDP, `devices` must equal the Slurm
+  # --ntasks-per-node (one process per GPU).
   accelerator: gpu
-  devices: 1
-  precision: bf16-true
+  devices: 8
+  strategy: fsdp
+  precision: bf16-mixed
   max_steps: 500
   accumulate_grad_batches: 1
   log_every_n_steps: 1

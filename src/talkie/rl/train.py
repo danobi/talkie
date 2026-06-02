@@ -1,0 +1,94 @@
+"""Hydra entrypoint: GRPO post-training for a Talkie model.
+
+    uv run python -m talkie.rl.train
+    uv run python -m talkie.rl.train grpo.group_size=8 grpo.lr=1e-6 trainer.devices=2
+
+Loads the base checkpoint + tokenizer, builds a prompt DataLoader, wraps the
+policy in :class:`GRPOModule`, and runs ``Trainer.fit``.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import lightning as L
+import torch
+from hydra import main as hydra_main
+from lightning.pytorch.loggers import TensorBoardLogger
+from lightning.pytorch.strategies import FSDPStrategy
+from omegaconf import DictConfig, OmegaConf
+from torch.utils.data import DataLoader
+
+from talkie.download import get_model_files
+from talkie.model import Block, load_checkpoint
+from talkie.rl.dataset import GSM8KDataset, collate_prompts
+from talkie.rl.module import GRPOModule
+from talkie.tokenizer import build_tokenizer
+
+
+def _load_policy(cfg: DictConfig) -> tuple:
+    """Load the policy model + tokenizer + stop-token ids from config.
+
+    The model is loaded on CPU; Lightning (FSDP) shards and moves it to the
+    right device during ``fit`` setup, which also avoids every rank piling onto
+    GPU 0.
+    """
+    if cfg.model.checkpoint_path and cfg.model.vocab_path:
+        ckpt_path, vocab_path = cfg.model.checkpoint_path, cfg.model.vocab_path
+    else:
+        ckpt_path, vocab_path = get_model_files(cfg.model.name)
+
+    tokenizer = build_tokenizer(vocab_path, style="base")
+    model = load_checkpoint(str(ckpt_path), torch.device("cpu"))
+    model.train()
+    stop_ids = {tokenizer.encode_single_token("<|endoftext|>")}
+    return model, tokenizer, stop_ids
+
+
+def _build_strategy(strategy: str):
+    """Resolve the trainer `strategy` config value.
+
+    "fsdp" -> shard each transformer Block (FULL_SHARD). Anything else is passed
+    through to Trainer unchanged (e.g. "auto", "ddp").
+    """
+    if strategy == "fsdp":
+        return FSDPStrategy(
+            auto_wrap_policy={Block},
+            sharding_strategy="FULL_SHARD",
+            # Consolidate to a single full state dict when we save the final
+            # checkpoint (instead of a directory of per-rank shards).
+            state_dict_type="full",
+        )
+    return strategy
+
+
+@hydra_main(version_base=None, config_path="configs", config_name="config")
+def main(cfg: DictConfig) -> None:
+    print(OmegaConf.to_yaml(cfg))
+    L.seed_everything(cfg.seed)
+
+    model, tokenizer, stop_ids = _load_policy(cfg)
+
+    dataset = GSM8KDataset(cfg.data.train_parquet, num_few_shot=cfg.data.num_few_shot)
+    dataloader = DataLoader(
+        dataset,
+        batch_size=cfg.data.prompt_batch_size,
+        shuffle=cfg.data.shuffle,
+        num_workers=cfg.data.num_workers,
+        collate_fn=collate_prompts,
+    )
+
+    module = GRPOModule(model, tokenizer, stop_ids, **cfg.grpo)
+
+    logger = TensorBoardLogger(save_dir=cfg.output_dir, name="grpo")
+    trainer_kwargs = OmegaConf.to_container(cfg.trainer, resolve=True)
+    strategy = _build_strategy(trainer_kwargs.pop("strategy", "auto"))
+    trainer = L.Trainer(logger=logger, strategy=strategy, **trainer_kwargs)
+    trainer.fit(module, dataloader)
+
+    # Save only the final checkpoint (no periodic checkpointing during training).
+    trainer.save_checkpoint(Path(cfg.output_dir) / "last.ckpt")
+
+
+if __name__ == "__main__":
+    main()
