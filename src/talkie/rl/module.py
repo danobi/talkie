@@ -6,12 +6,12 @@ The whole GRPO step lives in :meth:`GRPOModule.training_step`:
         ->  recompute per-token log-probs with grad (logits_all)
         ->  masked policy-gradient loss
 
-This is the basic on-policy form: one optimizer update per rollout, so there is
-no PPO ratio/clipping (the ratio is identically 1) and ``kl_beta`` must be 0
-(a reference model is not loaded). Lightning handles backward + the optimizer.
+This is the basic on-policy form: one optimizer update per rollout, so there is no PPO ratio/clipping (the ratio is identically 1) and ``kl_beta`` must be 0 (a reference model is not loaded). Lightning handles backward + the optimizer.
 """
 
 from __future__ import annotations
+
+import time
 
 import lightning as L
 import tiktoken
@@ -20,6 +20,7 @@ import torch
 from talkie.model import TalkieModel
 from talkie.rl.reward import compute_rewards
 from talkie.rl.rollout import rollout
+from talkie.rl.utils import print_rollout_samples
 
 
 def compute_token_logps(logits: torch.Tensor, input_ids: torch.Tensor) -> torch.Tensor:
@@ -84,8 +85,33 @@ class GRPOModule(L.LightningModule):
         self.format_bonus = format_bonus
         self.adv_eps = adv_eps
 
+    def _sync(self) -> None:
+        """Block until queued GPU work finishes, so timers measure real work."""
+        if self.device.type == "cuda":
+            torch.cuda.synchronize(self.device)
+
+    def on_train_batch_start(self, batch, batch_idx: int) -> None:
+        self._sync()
+        self._step_start = time.perf_counter()
+
+    def on_train_batch_end(self, outputs, batch, batch_idx: int) -> None:
+        # Fires after backward + optimizer, so this is the full train-step time.
+        self._sync()
+        step_time = time.perf_counter() - self._step_start
+        self.log("time_step", step_time, prog_bar=True)
+        # Print sampled rollouts + timing here (step_time isn't known until now).
+        print_rollout_samples(
+            *self._sample_data,
+            step=self.global_step,
+            global_rank=self.global_rank,
+            step_time=step_time,
+            rollout_time=self._rollout_time,
+        )
+
     def training_step(self, batch: dict[str, list[str]], batch_idx: int) -> torch.Tensor:
-        # 1. Sample G completions per prompt (no grad).
+        # 1. Sample G completions per prompt; @torch.no_grad already on rollout()
+        self._sync()
+        rollout_start = time.perf_counter()
         out = rollout(
             self.model,
             self.tokenizer,
@@ -97,10 +123,15 @@ class GRPOModule(L.LightningModule):
             max_new_tokens=self.max_new_tokens,
             stop_ids=self.stop_ids,
         )
+        self._sync()
+        self._rollout_time = time.perf_counter() - rollout_start
+        self.log("time_rollout", self._rollout_time, prog_bar=True)
 
         # 2. Reward each completion, then 3. group-relative advantages.
-        reward_list = compute_rewards(out.texts, out.golds, format_bonus=self.format_bonus)
-        rewards = torch.tensor(reward_list, dtype=torch.float32, device=self.device)
+        breakdown = compute_rewards(out.texts, out.golds, format_bonus=self.format_bonus)
+        rewards = torch.tensor(breakdown.total, dtype=torch.float32, device=self.device)
+        answer_rewards = torch.tensor(breakdown.answer, dtype=torch.float32, device=self.device)
+        format_rewards = torch.tensor(breakdown.format, dtype=torch.float32, device=self.device)
         advantages = group_advantages(rewards, out.group_ids, self.adv_eps)
 
         # 4. Recompute per-token log-probs with grad, 5. mask to completion tokens.
@@ -111,13 +142,19 @@ class GRPOModule(L.LightningModule):
         # 6. Masked policy-gradient loss: -E[A * log pi(a|s)] over completion tokens.
         loss = -(advantages[:, None] * token_logps * mask).sum() / mask.sum().clamp(min=1)
 
-        # Metrics. accuracy = fraction of completions that are exactly correct.
-        accuracy = (rewards >= 1.0).float().mean()
+        # Metrics. accuracy = fraction of completions with a correct answer.
+        accuracy = answer_rewards.mean()
         completion_len = out.completion_mask.sum(dim=1).float().mean()
         self.log("loss", loss, prog_bar=True)
         self.log("reward", rewards.mean(), prog_bar=True)
+        self.log("reward_answer", answer_rewards.mean(), prog_bar=True)
+        self.log("reward_format", format_rewards.mean(), prog_bar=True)
         self.log("accuracy", accuracy, prog_bar=True)
         self.log("completion_len", completion_len, prog_bar=True)
+
+        # Stash for on_train_batch_end, which prints them alongside the full
+        # step time (only known once backward + optimizer have run).
+        self._sample_data = (batch, out, rewards, answer_rewards, format_rewards, advantages)
         return loss
 
     def configure_optimizers(self):

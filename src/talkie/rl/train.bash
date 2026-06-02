@@ -29,7 +29,7 @@ uv run python -m talkie.rl.train \
     grpo.group_size=8 \
     grpo.temperature=1.0 \
     grpo.top_p=1.0 \
-    grpo.max_new_tokens=256 \
+    grpo.max_new_tokens=1024 \
     grpo.lr=1e-6 \
     grpo.kl_beta=0.0 \
     grpo.format_bonus=0.1 \

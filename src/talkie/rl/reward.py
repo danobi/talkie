@@ -8,6 +8,7 @@ gradient signal during the cold start, before the model is ever fully correct.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 
 # Marker the model is prompted to emit before its final answer
 _ANSWER_MARKER = "Ans."
@@ -71,19 +72,53 @@ def has_answer_format(text: str) -> bool:
     return match is not None and _normalize_number(match.group()) is not None
 
 
-def compute_reward(completion: str, gold: str, format_bonus: float = 0.0) -> float:
-    """Reward one completion: 1.0 if any answer is correct, plus optional format bonus."""
+def reward_components(
+    completion: str, gold: str, format_bonus: float = 0.0
+) -> tuple[float, float]:
+    """The ``(answer_reward, format_reward)`` components for one completion.
+
+    ``answer_reward`` is 1.0 iff any emitted answer matches the gold, else 0.0.
+    ``format_reward`` is ``format_bonus`` iff the completion is cleanly formatted
+    (see :func:`has_answer_format`), else 0.0. These are reported separately;
+    :func:`compute_reward` folds them into the single scalar used for training.
+    """
     gold_norm = _normalize_number(gold)
-    if gold_norm is not None and gold_norm in extract_answers(completion):
-        return 1.0
-    return format_bonus if has_answer_format(completion) else 0.0
+    correct = gold_norm is not None and gold_norm in extract_answers(completion)
+    answer_reward = 1.0 if correct else 0.0
+    format_reward = format_bonus if has_answer_format(completion) else 0.0
+    return answer_reward, format_reward
+
+
+def compute_reward(completion: str, gold: str, format_bonus: float = 0.0) -> float:
+    """Scalar training reward: 1.0 if any answer is correct, else the format bonus."""
+    answer_reward, format_reward = reward_components(completion, gold, format_bonus)
+    return answer_reward if answer_reward > 0.0 else format_reward
+
+
+@dataclass
+class RewardBreakdown:
+    """Per-completion reward lists over a rollout batch.
+
+    ``total`` is what training optimizes; ``answer`` and ``format`` are the
+    components, logged separately for diagnostics. Note ``total`` is *not* the
+    sum: a correct completion scores 1.0 and the format bonus is not added.
+    """
+
+    total: list[float]
+    answer: list[float]
+    format: list[float]
 
 
 def compute_rewards(
     completions: list[str], golds: list[str], format_bonus: float = 0.0
-) -> list[float]:
-    """Vectorized :func:`compute_reward` over a rollout batch."""
-    return [
-        compute_reward(c, g, format_bonus=format_bonus)
-        for c, g in zip(completions, golds)
-    ]
+) -> RewardBreakdown:
+    """Vectorized reward over a rollout batch, broken into components."""
+    total: list[float] = []
+    answer: list[float] = []
+    fmt: list[float] = []
+    for c, g in zip(completions, golds):
+        a, f = reward_components(c, g, format_bonus=format_bonus)
+        total.append(a if a > 0.0 else f)
+        answer.append(a)
+        fmt.append(f)
+    return RewardBreakdown(total=total, answer=answer, format=fmt)
