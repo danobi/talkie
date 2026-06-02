@@ -1,8 +1,35 @@
-defaults:
-  - model: talkie_base
-  - data: gsm8k
-  - grpo: default
-  - trainer: default
-  - _self_
 
 seed: 0
+
+model:
+  name: talkie-1930-13b-base
+  device: cuda
+  checkpoint_path: null
+  vocab_path: null
+
+data:
+  train_parquet: data/gsm8k/main/train-00000-of-00001.parquet
+  num_few_shot: 2
+  prompt_batch_size: 4
+  shuffle: true
+  num_workers: 0
+
+grpo:
+  group_size: 8
+  temperature: 1.0
+  top_p: 1.0
+  max_new_tokens: 256
+  lr: 1.0e-6
+  kl_beta: 0.0
+  format_bonus: 0.1
+  adv_eps: 1.0e-4
+
+trainer:
+  accelerator: gpu
+  devices: 1
+  precision: bf16-true
+  max_steps: 500
+  accumulate_grad_batches: 1
+  log_every_n_steps: 1
+  gradient_clip_val: 1.0
+  enable_checkpointing: false
