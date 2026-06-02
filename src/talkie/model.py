@@ -216,13 +216,13 @@ class TalkieModel(nn.Module):
         cos, sin = cos[None, :, None, :], sin[None, :, None, :]
         return cos, sin
 
-    def forward(
+    def _trunk(
         self,
         input_ids: torch.Tensor,
         start_pos: int = 0,
         kv_cache: dict[str, torch.Tensor] | None = None,
     ) -> torch.Tensor:
-        """Run a forward pass and return ``[B, V]`` logits for the last position.
+        """Run embed -> blocks -> final norm, returning ``[B, T, n_embd]`` states.
 
         When the KV cache is provided, ``start_pos`` is the absolute position
         of ``input_ids[:, 0]`` in the full sequence; the new K/V are written
@@ -244,9 +244,27 @@ class TalkieModel(nn.Module):
             else:
                 k_cache = v_cache = None
             x = block(e_x, x, cos_sin, start_pos=start_pos, k_cache=k_cache, v_cache=v_cache)
-        x = F.rms_norm(x, (x.shape[-1],))
+        return F.rms_norm(x, (x.shape[-1],))
 
+    def forward(
+        self,
+        input_ids: torch.Tensor,
+        start_pos: int = 0,
+        kv_cache: dict[str, torch.Tensor] | None = None,
+    ) -> torch.Tensor:
+        """Run a forward pass and return ``[B, V]`` logits for the last position."""
+        x = self._trunk(input_ids, start_pos=start_pos, kv_cache=kv_cache)
         return F.linear(x[:, -1, :], self.lm_head_gain(self.lm_head)).float()
+
+    def logits_all(self, input_ids: torch.Tensor) -> torch.Tensor:
+        """Return ``[B, T, V]`` logits over the whole sequence.
+
+        Unlike :meth:`forward`, this keeps every position (not just the last)
+        and runs without a KV cache (``start_pos=0``, full causal attention).
+        Used at train time to recompute per-token log-probs under autograd.
+        """
+        x = self._trunk(input_ids)
+        return F.linear(x, self.lm_head_gain(self.lm_head)).float()
 
     def new_kv_cache(self, batch_size: int, max_seq_len: int) -> dict[str, torch.Tensor]:
         """Create a fresh per-layer KV cache for one generation."""
