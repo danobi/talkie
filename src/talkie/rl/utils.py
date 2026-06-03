@@ -39,7 +39,8 @@ def print_rollout_samples(
 
     bar = "=" * 70
     print(
-        f"\n{bar}\nstep {step} | step_time={step_time:.2f}s rollout_time={rollout_time:.2f}s "
+        f"\n{bar}\nstep {step} | avg_reward={rewards.mean().item():.3f} "
+        f"| step_time={step_time:.2f}s rollout_time={rollout_time:.2f}s "
         f"| {len(chosen)} sampled rollouts\n{bar}",
         flush=True,
     )

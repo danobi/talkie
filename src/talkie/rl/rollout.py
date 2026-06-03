@@ -112,7 +112,7 @@ def _generate_group(
         )
         record(next_tokens)
         pos += 1
-        if step % 100 == 0:
+        if step % 300 == 0:
             print(f"    [gen] decoded {step}/{max_new_tokens} tokens, "
                   f"{sum(finished)}/{G} finished", flush=True)
 
