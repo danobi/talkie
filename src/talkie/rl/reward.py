@@ -74,6 +74,21 @@ def extract_answers(text: str) -> list[str]:
     return []
 
 
+def all_numbers(text: str) -> list[str]:
+    """Every normalized number appearing anywhere in the completion, in order.
+
+    Unlike :func:`extract_answers`, this ignores the answer marker entirely and
+    just collects every parsable number in the text. Used to credit a
+    completion whenever the gold answer shows up *anywhere* in the response.
+    """
+    numbers: list[str] = []
+    for match in _NUMBER_RE.findall(text):
+        num = _normalize_number(match)
+        if num is not None:
+            numbers.append(num)
+    return numbers
+
+
 def format_score(text: str) -> float:
     """Graded format quality in ``[0, 1]`` for the answer marker.
 
@@ -110,7 +125,8 @@ def reward_components(
 ) -> tuple[float, float]:
     """The ``(answer_reward, format_reward)`` components for one completion.
 
-    ``answer_reward`` is 1.0 iff any emitted answer matches the gold, else 0.0.
+    ``answer_reward`` is 1.0 iff the gold answer appears anywhere in the
+    completion (any number in the text matches the gold), else 0.0.
     ``format_reward`` is ``format_bonus`` scaled by the graded format quality
     (see :func:`format_score`): partial credit for a marker with text after it,
     more for one on its own line, full for one as the last line. These are
@@ -118,7 +134,7 @@ def reward_components(
     scalar used for training.
     """
     gold_norm = _normalize_number(gold)
-    correct = gold_norm is not None and gold_norm in extract_answers(completion)
+    correct = gold_norm is not None and gold_norm in all_numbers(completion)
     answer_reward = 1.0 if correct else 0.0
     format_reward = format_bonus * format_score(completion)
     return answer_reward, format_reward
