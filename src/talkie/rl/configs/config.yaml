@@ -25,10 +25,6 @@ grpo:
   adv_eps: 1.0e-4
 
 trainer:
-  # `strategy` is consumed in train.py: "fsdp" builds an FSDPStrategy that
-  # shards each transformer Block (FULL_SHARD); any other value is passed
-  # through to Trainer as-is. With FSDP, `devices` must equal the Slurm
-  # --ntasks-per-node (one process per GPU).
   accelerator: gpu
   devices: 8
   strategy: fsdp
@@ -37,4 +33,7 @@ trainer:
   accumulate_grad_batches: 1
   log_every_n_steps: 1
   gradient_clip_val: 1.0
-  enable_checkpointing: false
+
+checkpoint:
+  enable: true
+  every_n_steps: 100

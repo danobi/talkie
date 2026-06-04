@@ -15,6 +15,7 @@ import lightning as L
 import torch
 from hydra import main as hydra_main
 from hydra.utils import to_absolute_path
+from lightning.pytorch.callbacks import ModelCheckpoint
 from lightning.pytorch.loggers import TensorBoardLogger
 from lightning.pytorch.strategies import FSDPStrategy
 from omegaconf import DictConfig, OmegaConf
@@ -83,13 +84,38 @@ def main(cfg: DictConfig) -> None:
     module = GRPOModule(model, tokenizer, stop_ids, **cfg.grpo)
 
     logger = TensorBoardLogger(save_dir=cfg.output_dir, name="grpo")
+    # This run's version_X dir; we drop the config and all checkpoints in here.
+    log_dir = Path(logger.log_dir)
+
+    ckpt = cfg.checkpoint
+    callbacks = (
+        [ModelCheckpoint(dirpath=log_dir, filename="last", save_top_k=1,
+                         every_n_train_steps=ckpt.every_n_steps)]
+        if ckpt.enable
+        else []
+    )
+
     trainer_kwargs = OmegaConf.to_container(cfg.trainer, resolve=True)
     strategy = _build_strategy(trainer_kwargs.pop("strategy", "auto"))
-    trainer = L.Trainer(logger=logger, strategy=strategy, **trainer_kwargs)
+
+    trainer = L.Trainer(
+        logger=logger,
+        strategy=strategy,
+        callbacks=callbacks,
+        enable_checkpointing=ckpt.enable,
+        **trainer_kwargs,
+    )
+
+    # Persist the resolved Hydra config alongside the TensorBoard logs, in this
+    # run's version_X dir. Only rank 0 writes.
+    if trainer.is_global_zero:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        OmegaConf.save(cfg, log_dir / "config.yaml")
+
     trainer.fit(module, dataloader)
 
-    # Save only the final checkpoint (no periodic checkpointing during training).
-    trainer.save_checkpoint(Path(cfg.output_dir) / "last.ckpt")
+    # # Final checkpoint, into the same version_X dir as the periodic ones.
+    # trainer.save_checkpoint(log_dir / "last.ckpt")
 
 
 if __name__ == "__main__":
