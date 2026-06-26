@@ -135,6 +135,51 @@ class CausalSelfAttention(nn.Module):
         y = y.transpose(1, 2).contiguous().view_as(x)
         return self.attn_resid(y)
 
+    def forward_decode(
+        self,
+        x: torch.Tensor,
+        cos: torch.Tensor,
+        sin: torch.Tensor,
+        pos: torch.Tensor,
+        k_cache: torch.Tensor,
+        v_cache: torch.Tensor,
+        attn_mask: torch.Tensor,
+    ) -> torch.Tensor:
+        """Static-shape single-token decode step for CUDA-graph capture.
+
+        Unlike :meth:`forward`, *pos* is a 1-D GPU tensor (not a Python int),
+        the new K/V are written into the cache via ``index_copy_``, and
+        attention runs over the *full* preallocated cache with an additive
+        *attn_mask* that hides every position after *pos*.  This keeps every
+        tensor shape (and address) constant across decode steps so the step can
+        be captured into a CUDA graph.  Flash attention cannot take an explicit
+        mask, so we let SDPA pick the memory-efficient (or math) backend.
+        """
+        bsz = x.shape[0]
+        q = self.attn_query(x).view(bsz, 1, self.n_head, self.head_dim)
+        k = self.attn_key(x).view(bsz, 1, self.n_head, self.head_dim)
+        v = self.attn_value(x).view(bsz, 1, self.n_head, self.head_dim)
+
+        q, k = apply_rotary_emb(q, cos, sin), apply_rotary_emb(k, cos, sin)
+        q, k = F.rms_norm(q, (q.size(-1),)), F.rms_norm(k, (k.size(-1),))
+        q = self.head_gain(q)
+
+        # ``index_copy_`` is strict about dtype, whereas the slice-assignment in
+        # ``forward`` casts implicitly; match that so an autocast compute dtype
+        # differing from the cache dtype doesn't error.
+        k_cache.index_copy_(1, pos, k.to(k_cache.dtype))
+        v_cache.index_copy_(1, pos, v.to(v_cache.dtype))
+
+        with sdpa_kernel([SDPBackend.EFFICIENT_ATTENTION, SDPBackend.MATH]):
+            y = F.scaled_dot_product_attention(
+                q.transpose(1, 2),
+                k_cache.transpose(1, 2),
+                v_cache.transpose(1, 2),
+                attn_mask=attn_mask,
+            )
+        y = y.transpose(1, 2).contiguous().view_as(x)
+        return self.attn_resid(y)
+
 
 class MLP(nn.Module):
     def __init__(self, config: GPTConfig):
@@ -175,7 +220,40 @@ class Block(nn.Module):
         v_cache: torch.Tensor | None = None,
     ) -> torch.Tensor:
         x = x + self.attn_gain(
-            self.attn(F.rms_norm(x, (x.shape[-1],)), cos_sin, start_pos=start_pos, k_cache=k_cache, v_cache=v_cache)
+            self.attn(
+                F.rms_norm(x, (x.shape[-1],)),
+                cos_sin,
+                start_pos=start_pos,
+                k_cache=k_cache,
+                v_cache=v_cache,
+            )
+        )
+        x = x + self.mlp_gain(self.mlp(F.rms_norm(x, (x.shape[-1],))))
+        x = x + self.embed_skip(e_x)
+        return x
+
+    def forward_decode(
+        self,
+        e_x: torch.Tensor,
+        x: torch.Tensor,
+        cos: torch.Tensor,
+        sin: torch.Tensor,
+        pos: torch.Tensor,
+        k_cache: torch.Tensor,
+        v_cache: torch.Tensor,
+        attn_mask: torch.Tensor,
+    ) -> torch.Tensor:
+        """Static-shape single-token decode step (see :meth:`CausalSelfAttention.forward_decode`)."""
+        x = x + self.attn_gain(
+            self.attn.forward_decode(
+                F.rms_norm(x, (x.shape[-1],)),
+                cos,
+                sin,
+                pos,
+                k_cache,
+                v_cache,
+                attn_mask,
+            )
         )
         x = x + self.mlp_gain(self.mlp(F.rms_norm(x, (x.shape[-1],))))
         x = x + self.embed_skip(e_x)
@@ -243,12 +321,45 @@ class TalkieModel(nn.Module):
                 v_cache = kv_cache[f"blocks.{i}.v"]
             else:
                 k_cache = v_cache = None
-            x = block(e_x, x, cos_sin, start_pos=start_pos, k_cache=k_cache, v_cache=v_cache)
+            x = block(
+                e_x, x, cos_sin, start_pos=start_pos, k_cache=k_cache, v_cache=v_cache
+            )
         x = F.rms_norm(x, (x.shape[-1],))
 
         return F.linear(x[:, -1, :], self.lm_head_gain(self.lm_head)).float()
 
-    def new_kv_cache(self, batch_size: int, max_seq_len: int) -> dict[str, torch.Tensor]:
+    def forward_decode(
+        self,
+        input_ids: torch.Tensor,
+        pos: torch.Tensor,
+        kv_cache: dict[str, torch.Tensor],
+        attn_mask: torch.Tensor,
+    ) -> torch.Tensor:
+        """Static-shape single-token forward for CUDA-graph capture.
+
+        *input_ids* is ``[B, 1]``, *pos* is a 1-D GPU tensor holding the
+        absolute position of the token (used to gather RoPE and to write/read
+        the KV cache), and *attn_mask* is an additive ``[1, 1, 1, max_seq_len]``
+        mask hiding positions after *pos*.  Every shape is constant across
+        steps; see :meth:`CausalSelfAttention.forward_decode`.
+        """
+        cos = self.cos.index_select(1, pos)
+        sin = self.sin.index_select(1, pos)
+
+        x = self.embed(input_ids)
+        x = F.rms_norm(x, (x.shape[-1],))
+        e_x = x
+        for i, block in enumerate(self.blocks):
+            k_cache = kv_cache[f"blocks.{i}.k"]
+            v_cache = kv_cache[f"blocks.{i}.v"]
+            x = block.forward_decode(e_x, x, cos, sin, pos, k_cache, v_cache, attn_mask)
+        x = F.rms_norm(x, (x.shape[-1],))
+
+        return F.linear(x[:, -1, :], self.lm_head_gain(self.lm_head)).float()
+
+    def new_kv_cache(
+        self, batch_size: int, max_seq_len: int
+    ) -> dict[str, torch.Tensor]:
         """Create a fresh per-layer KV cache for one generation."""
         if max_seq_len > self.cos.shape[1]:
             cos, sin = self._precompute_rotary_embeddings(

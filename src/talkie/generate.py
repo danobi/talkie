@@ -15,6 +15,7 @@ from talkie.chat import (
     truncate_at_stop,
 )
 from talkie.config import MODELS
+from talkie.cudagraph import CudaGraphDecoder
 from talkie.download import get_model_files
 from talkie.model import load_checkpoint
 from talkie.sampling import (
@@ -67,12 +68,11 @@ class Talkie:
         device: str | None = None,
         cache_dir: str | None = None,
         quantize: Literal["int4"] | None = None,
+        cuda_graph: bool = True,
     ):
         if model_name not in MODELS:
             available = ", ".join(sorted(MODELS))
-            raise ValueError(
-                f"Unknown model {model_name!r}. Available: {available}"
-            )
+            raise ValueError(f"Unknown model {model_name!r}. Available: {available}")
 
         self.model_name = model_name
         self.spec = MODELS[model_name]
@@ -94,12 +94,11 @@ class Talkie:
 
         if quantize == "int4":
             from talkie.quantization import quantize_int4
+
             quantize_int4(self.model)
 
         # Stop tokens.
-        self._stop_ids: set[int] = {
-            self.tokenizer.encode_single_token("<|endoftext|>")
-        }
+        self._stop_ids: set[int] = {self.tokenizer.encode_single_token("<|endoftext|>")}
         if self.spec.style == "it":
             self._stop_ids.add(self.tokenizer.encode_single_token("<|end|>"))
 
@@ -107,6 +106,13 @@ class Talkie:
             torch.amp.autocast(device_type="cuda", dtype=torch.bfloat16)
             if self.device.type == "cuda"
             else torch.no_grad()
+        )
+
+        # CUDA graphs eliminate per-step kernel-launch overhead during decode.
+        # Only usable on CUDA, and not with the int4 path (custom kernels are
+        # not capture-safe).  A fresh graph is captured per generation call.
+        self._use_cuda_graph = (
+            cuda_graph and self.device.type == "cuda" and quantize is None
         )
 
     # ------------------------------------------------------------------
@@ -138,7 +144,9 @@ class Talkie:
         text = "".join(tokens)
         # Heuristic: if stream ended before max_tokens the model hit a stop.
         finish = "stop" if len(tokens) < max_tokens else "length"
-        return GenerationResult(text=text, token_count=len(tokens), finish_reason=finish)
+        return GenerationResult(
+            text=text, token_count=len(tokens), finish_reason=finish
+        )
 
     def stream(
         self,
@@ -157,9 +165,7 @@ class Talkie:
             formatted = format_prompt(prompt)
         else:
             formatted = prompt
-        yield from self._stream_raw(
-            formatted, temperature, max_tokens, top_p, top_k
-        )
+        yield from self._stream_raw(formatted, temperature, max_tokens, top_p, top_k)
 
     def chat(
         self,
@@ -185,7 +191,9 @@ class Talkie:
             tokens.append(tok)
         text = "".join(tokens)
         finish = "stop" if len(tokens) < max_tokens else "length"
-        return GenerationResult(text=text, token_count=len(tokens), finish_reason=finish)
+        return GenerationResult(
+            text=text, token_count=len(tokens), finish_reason=finish
+        )
 
     def chat_stream(
         self,
@@ -198,9 +206,7 @@ class Talkie:
         """Stream a multi-turn chat reply token-by-token (IT model only)."""
         self._require_it("chat_stream")
         formatted = format_chat(messages)
-        yield from self._stream_raw(
-            formatted, temperature, max_tokens, top_p, top_k
-        )
+        yield from self._stream_raw(formatted, temperature, max_tokens, top_p, top_k)
 
     def batch_generate(
         self,
@@ -270,18 +276,28 @@ class Talkie:
             )
             _record(0, next_tokens)
 
+            decoder: CudaGraphDecoder | None = None
+            if self._use_cuda_graph:
+                decoder = CudaGraphDecoder(
+                    self.model, kv_cache, B, prompt_len, temps, top_p_t, top_k_t
+                )
+                decoder.capture(next_tokens)
+
             pos = prompt_len
             for step in range(1, global_max):
                 if all(finished):
                     break
-                next_tokens = self.model.sample_batch(
-                    next_tokens.view(B, 1),
-                    t=temps,
-                    top_p=top_p_t,
-                    top_k=top_k_t,
-                    start_pos=pos,
-                    kv_cache=kv_cache,
-                )
+                if decoder is not None:
+                    next_tokens = decoder.step(next_tokens)
+                else:
+                    next_tokens = self.model.sample_batch(
+                        next_tokens.view(B, 1),
+                        t=temps,
+                        top_p=top_p_t,
+                        top_k=top_k_t,
+                        start_pos=pos,
+                        kv_cache=kv_cache,
+                    )
                 _record(step, next_tokens)
                 pos += 1
 
@@ -345,6 +361,16 @@ class Talkie:
             )
             pos = prompt_len
 
+            decoder: CudaGraphDecoder | None = None
+            if self._use_cuda_graph:
+                temps = torch.tensor(
+                    [[temperature]], dtype=torch.float32, device=self.device
+                )
+                decoder = CudaGraphDecoder(
+                    self.model, kv_cache, 1, prompt_len, temps, top_p_t, top_k_t
+                )
+                decoder.capture(next_token)
+
             for step in range(max_tokens):
                 if int(next_token[0]) in self._stop_ids:
                     break
@@ -369,14 +395,17 @@ class Talkie:
                 if step == max_tokens - 1:
                     break
 
-                next_token = self.model.sample_batch(
-                    next_token.view(1, 1),
-                    t=temperature,
-                    top_p=top_p_t,
-                    top_k=top_k_t,
-                    start_pos=pos,
-                    kv_cache=kv_cache,
-                )
+                if decoder is not None:
+                    next_token = decoder.step(next_token)
+                else:
+                    next_token = self.model.sample_batch(
+                        next_token.view(1, 1),
+                        t=temperature,
+                        top_p=top_p_t,
+                        top_k=top_k_t,
+                        start_pos=pos,
+                        kv_cache=kv_cache,
+                    )
                 pos += 1
 
         # Flush remaining buffer for IT models.
